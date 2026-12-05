@@ -1,0 +1,362 @@
+---
+title: "cleaning"
+output: github_document
+---
+
+# Data Extraction and Cleaning
+
+```{r}
+library(tidyverse)
+library(lubridate)
+```
+
+Since we have to download one month at a time, we created `month_dates`, the month boundaries from January 1, 2025 to January 1, 2026 to iterate over. `Nyc_boroughs` is used to include only data entries with correctly listed borough. `zip_codes_to_keep` ensures that ZIP codes we find are in the New York City range.
+```{r}
+month_dates = seq(as.Date("2025-01-01"), as.Date("2026-01-01"), by = "month")
+nyc_boroughs = c("BRONX", "BROOKLYN", "MANHATTAN", "QUEENS", "STATEN ISLAND")
+zip_codes_to_keep = as.character(10000:11999)
+```
+
+
+Function that queries API and retries failures. It sends a GET request, and also retries if it encounters errors.
+```{r}
+get_nyc_data = function(url, query) {
+  reply = httr::RETRY("GET", url, query = query, httr::timeout(120), times = 3, quiet = TRUE)
+
+  httr::content(reply, as = "parsed", col_types = cols(.default = col_character()))
+}
+```
+
+
+## 1. Total 311 Requests
+
+Here, I download the total number of 311 requests for each borough-zip combination. Since the dataset is so large, we filter the data closer to what we want using SoQL, filtering dates with WHERE and making separate groups for every borough-zip combination with GROUP BY.
+```{r}
+nyc_311_url = "https://data.cityofnewyork.us/resource/erm2-nwe9.csv"
+total_parts = list()
+
+for (i in 1:12) {
+  start_date = month_dates[i]
+  end_date = month_dates[i + 1]
+
+  total_query = sprintf("
+    SELECT borough, incident_zip AS zip, count(*) AS n_311
+    WHERE created_date >= '%sT00:00:00'
+      AND created_date < '%sT00:00:00'
+    GROUP BY borough, incident_zip
+    LIMIT 50000
+  ", start_date, end_date)
+
+  total_part = get_nyc_data(
+    nyc_311_url,
+    query = list("$query" = total_query)
+  )
+
+  total_parts[[i]] = mutate(total_part, month = start_date)
+}
+
+total_311_raw = bind_rows(total_parts)
+```
+
+This cleans the table by upper-casing boroughs, removing whitespace (Trim) from zip and borough names, and converting the number of requests into an integer. 
+```{r}
+total_311_month =
+  total_311_raw |>
+  mutate(
+    borough = str_to_upper(str_trim(borough)),
+    zip = str_trim(zip),
+    n_311 = as.integer(n_311)
+  ) |>
+  filter(
+    borough %in% nyc_boroughs,     
+    zip %in% zip_codes_to_keep) |>
+  group_by(borough, zip, month) |>
+  summarize(n_311 = sum(n_311), .groups = "drop")
+```
+The resulting variable is  `n_311`, giving the count of all 311 service requests for that borough, zip, and month.
+
+## 2. 311 rat sighting
+
+This queries for 311 requests marked `Rodent` and `Rat Sighting`. 
+```{r}
+rat_parts = list()
+
+for (i in 1:12) {
+  start_date = month_dates[i]
+  end_date = month_dates[i + 1]
+
+  rat_filter = sprintf("
+    created_date >= '%sT00:00:00'
+    AND created_date < '%sT00:00:00'
+    AND complaint_type = 'Rodent'
+    AND descriptor = 'Rat Sighting'
+  ", start_date, end_date)
+
+  rat_part = get_nyc_data(
+    nyc_311_url,
+    query = list(
+      "$select" = "unique_key,created_date,borough,incident_zip",
+      "$where" = rat_filter,
+      "$limit" = 50000
+    )
+  )
+
+  rat_parts[[i]] = rat_part
+}
+
+rat_raw = bind_rows(rat_parts)
+stopifnot(!anyNA(rat_raw$unique_key), !anyDuplicated(rat_raw$unique_key))
+```
+
+
+```{r}
+rat_clean =
+  rat_raw |>
+  mutate(
+    month = as.Date(paste0(str_sub(created_date, 1, 7), "-01")),
+    borough = str_to_upper(str_trim(borough)),
+    zip = str_trim(incident_zip)
+  ) |>
+  filter(
+    borough %in% nyc_boroughs,     
+    zip %in% zip_codes_to_keep)
+
+rat_month = rat_clean |> count(borough, zip, month, name = "n_rat")
+
+head(rat_month)
+```
+The resulting variable `n_rat` is the count of 311 requests that are classified as rat sightings. 
+
+## 4. 311 sanitation complaints
+
+```{r}
+sanitation_parts = list()
+
+for (i in 1:12) {
+  start_date = month_dates[i]
+  end_date = month_dates[i + 1]
+
+  sanitation_filter = sprintf(
+    "created_date >= '%sT00:00:00'
+     AND created_date < '%sT00:00:00'
+     AND complaint_type IN ('Missed Collection', 'Illegal Dumping', 'Dumpster Complaint')",
+    start_date,
+    end_date
+  )
+
+  sanitation_part = get_nyc_data(
+    nyc_311_url,
+    query = list(
+      "$select" = "unique_key,created_date,borough,incident_zip,complaint_type,descriptor",
+      "$where" = sanitation_filter,
+      "$limit" = 50000
+    )
+)
+
+  sanitation_parts[[i]] = sanitation_part
+}
+
+sanitation_raw = bind_rows(sanitation_parts)
+stopifnot(!anyNA(sanitation_raw$unique_key), !anyDuplicated(sanitation_raw$unique_key))
+```
+
+```{r}
+sanitation_clean =
+  sanitation_raw |>
+  mutate(
+    month = as.Date(paste0(str_sub(created_date, 1, 7), "-01")),
+    borough = str_to_upper(str_trim(borough)),
+    zip = str_trim(incident_zip),
+    category = recode(
+      complaint_type,
+      "Missed Collection" = "missed_collection",
+      "Illegal Dumping" = "illegal_dumping",
+      "Dumpster Complaint" = "dumpster_complaints"
+    )
+  ) |>
+  filter(
+    borough %in% nyc_boroughs,
+    zip %in% zip_codes_to_keep)
+
+sanitation_counts =
+  sanitation_clean |>
+  count(borough, zip, month, category, name = "n_requests")
+
+sanitation_month =
+  sanitation_counts |>
+  pivot_wider(names_from = category, values_from = n_requests, values_fill = 0)
+
+head(sanitation_month)
+```
+
+The resulting variables `illegal_dumping`, `missed_collection`, and `dumpster_complaints` track the number of 311 requests for their respective categories.
+
+## 4. Housing violations
+
+Since there are almost one million records, a lot of filtering happens in the api query. We use the SoSQL case() to assign definitions to the given codes. 
+```{r}
+housing_url = "https://data.cityofnewyork.us/resource/wvxf-dwi5.csv"
+
+# CASE assigns one label to each order code.
+order_category = "case(
+  ordernumber in ('1507','1508','1509'), 'bedbug_filing',
+  ordernumber in ('567','867'), 'rats',
+  ordernumber in ('566','568','569','570','866','868','869','870'), 'other_pests',
+  ordernumber = '780', 'owner_registration',
+  true, 'other'
+)"
+
+housing_parts = list()
+
+for (i in 1:12) {
+  start_date = month_dates[i]
+  end_date = month_dates[i + 1]
+
+  housing_query = sprintf("
+    SELECT boro, zip, class, %s AS order_group, count(*) AS n_violations
+    WHERE inspectiondate >= '%s' AND inspectiondate < '%s'
+    GROUP BY boro, zip, class, %s
+    LIMIT 50000
+  ", order_category, start_date, end_date, order_category)
+
+  housing_part = get_nyc_data(
+    housing_url,
+    query = list("$query" = housing_query)
+  )
+
+  housing_parts[[i]] = mutate(housing_part, month = start_date)
+}
+
+housing_raw = bind_rows(housing_parts)
+```
+
+
+```{r}
+housing_clean =
+  housing_raw |>
+  mutate(
+    borough = str_to_upper(str_trim(boro)),
+    zip = str_trim(zip),
+    n_violations = as.integer(n_violations),
+    keep_nonpest = class %in% c("A", "B", "C") & order_group == "other"
+  ) |>
+  filter(borough %in% nyc_boroughs, 
+         zip %in% zip_codes_to_keep)
+
+housing_month =
+  housing_clean |>
+  group_by(borough, zip, month) |>
+  summarize(
+    n_hpd = sum(n_violations),
+    n_hpd_nonpest = sum(n_violations[keep_nonpest]),
+    .groups = "drop"
+  )
+
+head(housing_month)
+```
+
+The resulting variable `n_hpd` gives the count of housing code violations recorded by NYC Housing Preservation and Development. We also created variable `n_hpd_nonpest` which excludes rat, pest, and bedbugs. We also excluded owner registration violations since we want the variable to measure physical housing problems that could be associated with rat activity.
+
+## 5. Rodent inspections
+
+```{r}
+inspection_url = "https://data.cityofnewyork.us/resource/p937-wjvj.csv"
+inspection_parts = list()
+
+for (i in 1:12) {
+  start_date = month_dates[i]
+  end_date = month_dates[i + 1]
+
+  inspection_filter = sprintf("
+    inspection_date >= '%sT00:00:00'
+    AND inspection_date < '%sT00:00:00'
+    AND inspection_type = 'Initial'
+  ", start_date, end_date)
+
+  inspection_part = get_nyc_data(
+    inspection_url,
+    query = list(
+      "$select" = "job_id,inspection_date,borough,zip_code,result",
+      "$where" = inspection_filter,
+      "$limit" = 50000
+    )
+  )
+  
+    # Stop if the download is empty or hits the API's row limit.
+    stopifnot(nrow(inspection_part) > 0, nrow(inspection_part) < 50000)
+
+
+  inspection_parts[[i]] = inspection_part
+}
+
+inspection_raw = bind_rows(inspection_parts)
+```
+
+
+```{r}
+rat_results = c(
+  "Failed for Rat Activity",
+  "Failed for Rat Activity and Other Reason"
+)
+
+scored_results = c(rat_results, "Passed", "Failed for Other Reason")
+
+inspection_clean =
+  inspection_raw |>
+  distinct() |>
+  filter(result %in% scored_results) |>
+  mutate(
+    month = as.Date(paste0(str_sub(inspection_date, 1, 7), "-01")),
+    borough = str_to_upper(str_trim(borough)),
+    zip = str_trim(zip_code),
+    rat_positive = result %in% rat_results
+  ) |>
+  filter(
+    borough %in% nyc_boroughs,  
+    zip %in% zip_codes_to_keep)
+
+inspection_month =
+  inspection_clean |>
+  group_by(borough, zip, month) |>
+  summarize(
+    n_initial = n(),
+    n_positive = sum(rat_positive),
+    .groups = "drop"
+  )
+
+head(inspection_month)
+```
+Here, we create the variables `n_initial` and `n_positive`. `n_initial` represents the count of initial rodent inspection visits that lead to a scored result, including passing and failing. This variable excludes follow-up visits. `n_positive` is the subset of `n_initial` that failed for rat activity, including burrows or droppings.
+
+## Combine tables
+
+```{r}
+keys = c("borough", "zip", "month")
+
+nyc_month =
+  total_311_month |>
+  full_join(rat_month, by = keys, relationship = "one-to-one") |>
+  full_join(sanitation_month, by = keys, relationship = "one-to-one") |>
+  full_join(housing_month, by = keys, relationship = "one-to-one") |>
+  full_join(inspection_month, by = keys, relationship = "one-to-one")
+
+nyc_month =
+  nyc_month |>
+  complete(nesting(borough, zip), month = month_dates[1:12]) |>
+  mutate(
+    across(-all_of(keys), ~ replace_na(.x, 0)),
+    rat_reports_per_10000_311 = if_else(n_311 > 0, 10000 * n_rat / n_311, NA_real_),
+    pct_inspections_positive = if_else(n_initial > 0, 100 * n_positive / n_initial, NA_real_)
+  ) |>
+  arrange(borough, zip, month)
+
+
+head(nyc_month)
+```
+
+The final table, stored as `nyc_rats_housing_sanitation_2025.csv` contains the previously mentioned variables, along with `rat_reports_per_10000_311` measuring the share of 311 requests devoted to right sightings scaled to per 10,000 requests, and `pct_inspections_positive`, measuring the percentage of initial vists where rat activity was seen.
+
+```{r}
+write_csv(nyc_month, "data/nyc_rats_housing_sanitation_2025.csv")
+```
+
