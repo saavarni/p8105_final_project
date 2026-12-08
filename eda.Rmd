@@ -113,3 +113,35 @@ housing_plot_df |>
   theme(legend.position = "bottom")
 ```
 It seems that there is a weak positive relationship between the number of non-pest housing violations and the number of rat reports, although adjusting for total number of 311 requests weakens the relationship.
+
+
+## probability of an inspection finding rat activity
+
+```{r}
+inspection_model =
+  glm(
+    cbind(n_positive, n_initial - n_positive) ~
+      n_hpd_nonpest + borough + factor(month),
+    family = binomial(),
+    data = rats_df |> filter(n_initial > 0)
+  )
+
+summary(inspection_model)
+```
+
+### Calculate odds ratios and 95% confidence intervals
+
+```{r}
+exp(cbind(
+  OR = coef(inspection_model),
+  confint(inspection_model)
+))
+```
+
+The odds ratios show how housing violations, borough, and month are associated with the odds of a positive rodent inspection, holding the other variables constant. 
+These comparisons suggest that Queens had higher odds of positive rodent inspections than the Bronx, while the other boroughs had lower odds.
+October had the highest estimated odds of a positive inspection relative to January, while December had the lowest.
+
+Note: if the confidence interval includes 1, the association is not statistically significant at the 0.05 level.
+
+
