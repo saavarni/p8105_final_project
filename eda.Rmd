@@ -1,0 +1,147 @@
+---
+title: "EDA"
+output: github_document
+---
+
+
+```{r}
+library(tidyverse)
+```
+
+We want to see whether areas with more housing violations also had more rat sightings. One complication is that some areas have more 311 requests than others.
+
+One row:
+
+```{r}
+rats_df =
+  read_csv(
+    "data/nyc_rats_housing_sanitation_2025.csv",
+    col_types = cols(zip = col_character(), month = col_date())
+  )
+
+rats_df |>
+  filter(borough == "BROOKLYN", zip == "11221", month == as.Date("2025-07-01")) |>
+  select(n_311, n_rat, n_hpd_nonpest, n_initial, n_positive) |>
+  knitr::kable()
+```
+This row represents the area both in Brooklyn and in ZIP code 11221 during the month of July, 2025. During this time, there were 67 rat-sighting requests out of 3448 total 311 rerquests. There were 843 housing violations. Health inspectors found signs of rats on 293 of 2,335 initial visits.
+
+
+```{r}
+rats_df |>
+  group_by(month) |>
+  summarize(
+    rows = n(),
+    areas = n_distinct(borough, zip),
+    areas_without_visits = sum(n_initial == 0)
+  ) |>
+  knitr::kable()
+```
+For each of all twelve months, 245 borough-ZIP pairs have recorded data. We see that many areas have zero inspections
+
+## By borough
+
+```{r}
+borough_df =
+  rats_df |>
+  group_by(borough) |>
+  summarize(rat_reports = sum(n_rat), 
+            all_requests = sum(n_311))
+
+borough_df =
+  borough_df |>
+  mutate(reports_per_10000 = 10000 * rat_reports / all_requests)
+
+borough_df |>
+  arrange(desc(rat_reports)) |>
+  knitr::kable(digits = 1)
+```
+In 2025, Brooklyn has the most reports of rats with 7338 and Manhattan was second with 5270. By proportion of 311 requests that were rat-related, Manhattan was the highest with 73.7 rat-related requests per 10,000 compared to 68.4 in Brooklyn.
+
+
+## Rat report frequency 
+
+```{r}
+month_df =
+  rats_df |>
+  group_by(borough, month) |>
+  summarize(
+    rat_reports = sum(n_rat),
+    all_requests = sum(n_311),
+    .groups = "drop"
+  ) |>
+  mutate(reports_per_10000 = 10000 * rat_reports / all_requests)
+```
+
+
+```{r}
+month_df |>
+  ggplot(aes(x = month, y = reports_per_10000, color = borough)) +
+  geom_line() +
+  geom_point() +
+  scale_x_date(date_breaks = "1 month", date_labels = "%b") +
+  labs(
+    title = "Rat reports made up a larger share of summer 311 requests",
+    x = NULL, y = "Rat reports per 10,000 requests", color = "Borough"
+  ) +
+  theme(legend.position = "bottom")
+```
+We see that the share of rat reports peaks in the summer months and is the least in the winter. This trend is consistent for all five burroughs.
+
+## Do ZIPs with more housing violations also report more rats?
+
+```{r housing-long}
+housing_plot_df =
+  comparison_df |>
+  select(borough, zip, housing, rat_reports, reports_per_10000) |>
+  pivot_longer(
+    cols = c(rat_reports, reports_per_10000),
+    names_to = "measure", values_to = "value"
+  ) |>
+  mutate(measure = recode(measure,
+    rat_reports = "Number of rat reports",
+    reports_per_10000 = "Rat reports per 10,000 requests"))
+```
+
+```{r housing-plot}
+housing_plot_df |>
+  ggplot(aes(x = housing, y = value, color = borough)) +
+  geom_point(alpha = .65) +
+  facet_wrap(~ measure, scales = "free_y") +
+  labs(title = "Housing violations and rat reporting by ZIP",
+       x = "Non-pest housing violations in 2025", y = NULL, color = "Borough") +
+  theme(legend.position = "bottom")
+```
+It seems that there is a weak positive relationship between the number of non-pest housing violations and the number of rat reports, although adjusting for total number of 311 requests weakens the relationship.
+
+
+## probability of an inspection finding rat activity
+
+```{r}
+inspection_model =
+  glm(
+    cbind(n_positive, n_initial - n_positive) ~
+      n_hpd_nonpest + borough + factor(month),
+    family = binomial(),
+    data = rats_df |> filter(n_initial > 0)
+  )
+
+summary(inspection_model)
+```
+
+### Calculate odds ratios and 95% confidence intervals
+
+```{r}
+exp(cbind(
+  OR = coef(inspection_model),
+  confint(inspection_model)
+))
+```
+
+The odds ratios show how housing violations, borough, and month are associated with the odds of a positive rodent inspection, holding the other variables constant. 
+These comparisons suggest that Queens had higher odds of positive rodent inspections than the Bronx, while the other boroughs had lower odds.
+October had the highest estimated odds of a positive inspection relative to January, while December had the lowest.
+
+Note: if the confidence interval includes 1, the association is not statistically significant at the 0.05 level.
+
+
