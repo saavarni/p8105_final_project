@@ -67,3 +67,24 @@ t.test(season_df$summer, season_df$winter, paired = TRUE)
     ## sample estimates:
     ## mean difference 
     ##         31.1119
+
+## Interpretation
+
+We used a paired t test because each ZIP code contributes both a summer
+rate (June to August) and a winter rate (December to February), so the
+two measurements are not independent. Testing the within ZIP differences
+removes the variation that comes from some neighborhoods always
+reporting more rats than others.
+
+Across 183 ZIP codes, rat reports made up a larger share of 311 requests
+in summer than in winter. The mean summer rate was 67.2 rat reports per
+10,000 requests, compared with 36.1 in winter, a mean difference of 31.1
+(95% CI: 25.0 to 37.2). This difference was statistically significant (t
+= 10.08, df = 182, p \< 0.001), so we reject the null hypothesis that
+the mean summer and winter rates are equal.
+
+This agrees with the seasonal pattern in our exploratory plots, where
+rat reports peaked in the summer months in all five boroughs. One
+limitation is that the paired t test assumes the differences are roughly
+normally distributed. With 183 ZIP codes the test is fairly robust to
+this, but a Wilcoxon signed rank test could be used as a check.
